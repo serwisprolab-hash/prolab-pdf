@@ -18,10 +18,11 @@ import sys
 import traceback
 
 import pymupdf
-from PySide6.QtCore import Qt, QRectF, QPointF, QThread, Signal, QTimer, QSettings, QSize
+from PySide6.QtCore import Qt, QRectF, QPointF, QThread, Signal, QTimer, QSettings, QSize, QSizeF
 from PySide6.QtGui import (QAction, QActionGroup, QPalette, QBrush, QColor, QFont, QGuiApplication, QIcon, QImage,
                            QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QTransform)
-from PySide6.QtPrintSupport import QAbstractPrintDialog, QPrintDialog, QPrinter
+from PySide6.QtPrintSupport import QAbstractPrintDialog, QPrintDialog, QPrinter, QPrinterInfo
+from PySide6.QtGui import QPageLayout, QPageSize
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
                                QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsRectItem,
@@ -32,7 +33,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
                                QAbstractItemView)
 
 APP_NAME = "PROLAB PDF"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 ORG_NAME = "PROLAB"
 PROG_ID = "PROLAB.PDF"
 ACCENT = "#d52027"
@@ -251,6 +252,9 @@ def find_tessdata():
 
 
 def pix_to_qimage(pix):
+    if pix.n == 1:
+        return QImage(pix.samples, pix.width, pix.height, pix.stride,
+                      QImage.Format_Grayscale8).copy()
     fmt = QImage.Format_RGBA8888 if pix.alpha else QImage.Format_RGB888
     return QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
 
@@ -515,6 +519,367 @@ class OcrDialog(QDialog):
 
 
 # --------------------------------------------------------------------------- widok stron
+
+def parse_page_range(text, n):
+    """'1-3, 5, 8-' -> [0,1,2,4,7,...]; ValueError przy błędzie."""
+    out = []
+    for part in text.replace(";", ",").split(","):
+        part = part.strip().replace(" ", "")
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            a = int(a) if a else 1
+            b = int(b) if b else n
+        else:
+            a = b = int(part)
+        if a < 1 or b > n or a > b:
+            raise ValueError(part)
+        out.extend(range(a - 1, b))
+    if not out:
+        raise ValueError(text)
+    return out
+
+
+def page_orientation(page):
+    r = page.rect
+    return QPageLayout.Landscape if r.width > r.height else QPageLayout.Portrait
+
+
+def print_layout(page_w, page_h, area_w, area_h, rotate_auto, scaling):
+    """Położenie strony na arkuszu: (obrót_90, QRectF w jednostkach obszaru, skala)."""
+    rot = rotate_auto and (page_w > page_h) != (area_w > area_h) and abs(page_w - page_h) > 1
+    pw, ph = (page_h, page_w) if rot else (page_w, page_h)
+    fit = min(area_w / pw, area_h / ph)
+    s = fit if scaling == "fit" else (1.0 if scaling == "actual" else min(fit, 1.0))
+    w, h = pw * s, ph * s
+    return rot, QRectF((area_w - w) / 2, (area_h - h) / 2, w, h)
+
+
+class PrintPreview(QWidget):
+    """Podgląd jednego arkusza: papier, obszar druku i strona."""
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(360, 420)
+        self.paper = QSizeF(595, 842)
+        self.area = QRectF(18, 18, 559, 806)
+        self.img = None
+        self.rot = False
+        self.target = QRectF()
+
+    def set_sheet(self, paper, area, img, rot, target):
+        self.paper, self.area, self.img, self.rot, self.target = paper, area, img, rot, target
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.fillRect(self.rect(), QColor("#6b6f73"))
+        m = 16
+        sc = min((self.width() - 2 * m) / self.paper.width(), (self.height() - 2 * m) / self.paper.height())
+        pw, ph = self.paper.width() * sc, self.paper.height() * sc
+        ox, oy = (self.width() - pw) / 2, (self.height() - ph) / 2
+        p.fillRect(QRectF(ox + 4, oy + 4, pw, ph), QColor(0, 0, 0, 70))
+        p.fillRect(QRectF(ox, oy, pw, ph), Qt.white)
+        ar = QRectF(ox + self.area.x() * sc, oy + self.area.y() * sc,
+                    self.area.width() * sc, self.area.height() * sc)
+        pen = QPen(QColor("#b0b0b0"), 1, Qt.DashLine)
+        p.setPen(pen)
+        p.drawRect(ar)
+        if self.img is not None:
+            t = QRectF(ar.x() + self.target.x() * sc, ar.y() + self.target.y() * sc,
+                       self.target.width() * sc, self.target.height() * sc)
+            img = self.img.transformed(QTransform().rotate(90)) if self.rot else self.img
+            p.save()
+            p.setClipRect(ar)
+            p.drawImage(t, img)
+            p.restore()
+            p.setPen(QPen(QColor("#d0d0d0"), 1))
+            p.drawRect(t)
+        p.end()
+
+
+class PrintDialog(QDialog):
+    PAPERS = [("A4", QPageSize.A4), ("A3", QPageSize.A3), ("A5", QPageSize.A5),
+              ("Letter", QPageSize.Letter), ("Legal", QPageSize.Legal)]
+    PDF_TARGET = "__pdf__"
+
+    def __init__(self, win, doc, current):
+        super().__init__(win)
+        self.win, self.doc, self.current = win, doc, current
+        self.setWindowTitle("Drukuj")
+        self.resize(900, 620)
+        self.st = win.settings
+        self.printer = QPrinter(QPrinter.HighResolution)
+        self.thumb_cache = {}
+        self.sheet = 0
+        main = QHBoxLayout(self)
+        left = QVBoxLayout()
+        main.addLayout(left, 0)
+        form = QFormLayout()
+        left.addLayout(form)
+
+        self.printer_box = QComboBox()
+        names = QPrinterInfo.availablePrinterNames()
+        default = QPrinterInfo.defaultPrinterName()
+        for n in names:
+            self.printer_box.addItem(n, n)
+        self.printer_box.addItem("Zapisz do pliku PDF", self.PDF_TARGET)
+        last = self.st.value("print_printer", default)
+        k = self.printer_box.findData(last if last in names else default)
+        self.printer_box.setCurrentIndex(k if k >= 0 else 0)
+        sysb = QPushButton("Właściwości…")
+        sysb.setToolTip("Systemowe okno drukarki (ustawienia sterownika)")
+        sysb.clicked.connect(self.system_dialog)
+        prow = QHBoxLayout()
+        prow.addWidget(self.printer_box, 1)
+        prow.addWidget(sysb)
+        form.addRow("Drukarka:", prow)
+
+        self.copies = QSpinBox()
+        self.copies.setRange(1, 999)
+        self.collate = QCheckBox("Sortuj kopie")
+        self.collate.setChecked(True)
+        crow = QHBoxLayout()
+        crow.addWidget(self.copies)
+        crow.addWidget(self.collate)
+        crow.addStretch()
+        form.addRow("Kopie:", crow)
+
+        # strony
+        self.r_all = QRadioButton(f"Wszystkie ({len(doc)})")
+        self.r_cur = QRadioButton(f"Bieżąca strona ({current + 1})")
+        self.r_rng = QRadioButton("Zakres:")
+        self.rng = QLineEdit()
+        self.rng.setPlaceholderText("np. 1-3, 5, 8-10")
+        self.r_all.setChecked(True)
+        self.subset = QComboBox()
+        self.subset.addItems(["Wszystkie strony z zakresu", "Tylko nieparzyste", "Tylko parzyste"])
+        self.reverse = QCheckBox("Odwrotna kolejność")
+        pg = QVBoxLayout()
+        pg.addWidget(self.r_all)
+        pg.addWidget(self.r_cur)
+        rr = QHBoxLayout()
+        rr.addWidget(self.r_rng)
+        rr.addWidget(self.rng, 1)
+        pg.addLayout(rr)
+        pg.addWidget(self.subset)
+        pg.addWidget(self.reverse)
+        form.addRow("Strony:", pg)
+
+        self.duplex = QComboBox()
+        self.duplex.addItem("Jednostronnie", "none")
+        self.duplex.addItem("Dwustronnie – obracanie wzdłuż długiej krawędzi", "long")
+        self.duplex.addItem("Dwustronnie – obracanie wzdłuż krótkiej krawędzi", "short")
+        self.duplex.addItem("Dwustronnie ręcznie (drukarka bez dupleksu)", "manual")
+        k = self.duplex.findData(self.st.value("print_duplex", "none"))
+        self.duplex.setCurrentIndex(max(0, k))
+        form.addRow("Druk:", self.duplex)
+        self.duplex_info = QLabel("")
+        self.duplex_info.setStyleSheet("color:#8a6d00")
+        self.duplex_info.setWordWrap(True)
+        form.addRow("", self.duplex_info)
+
+        self.paper = QComboBox()
+        for name, pid in self.PAPERS:
+            self.paper.addItem(name, name)
+        k = self.paper.findData(self.st.value("print_paper", "A4"))
+        self.paper.setCurrentIndex(max(0, k))
+        form.addRow("Papier:", self.paper)
+
+        self.orient = QComboBox()
+        self.orient.addItem("Automatyczna (wg stron)", "auto")
+        self.orient.addItem("Pionowa", "portrait")
+        self.orient.addItem("Pozioma", "landscape")
+        form.addRow("Orientacja:", self.orient)
+
+        self.scaling = QComboBox()
+        self.scaling.addItem("Dopasuj do papieru", "fit")
+        self.scaling.addItem("Rozmiar rzeczywisty (100%)", "actual")
+        self.scaling.addItem("Zmniejsz tylko za duże strony", "shrink")
+        k = self.scaling.findData(self.st.value("print_scaling", "fit"))
+        self.scaling.setCurrentIndex(max(0, k))
+        form.addRow("Skalowanie:", self.scaling)
+
+        self.gray = QCheckBox("Drukuj w skali szarości (czarno-biało)")
+        self.gray.setChecked(self.st.value("print_gray", "false") == "true")
+        form.addRow("", self.gray)
+        left.addStretch()
+        self.err = QLabel("")
+        self.err.setStyleSheet("color:#c62828")
+        left.addWidget(self.err)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.ok_btn = bb.button(QDialogButtonBox.Ok)
+        self.ok_btn.setText("Drukuj")
+        bb.button(QDialogButtonBox.Cancel).setText("Anuluj")
+        bb.accepted.connect(self.accept_print)
+        bb.rejected.connect(self.reject)
+        left.addWidget(bb)
+
+        # podgląd
+        right = QVBoxLayout()
+        main.addLayout(right, 1)
+        self.preview = PrintPreview()
+        right.addWidget(self.preview, 1)
+        nav = QHBoxLayout()
+        self.prev_b = QPushButton("◀")
+        self.next_b = QPushButton("▶")
+        self.prev_b.setFixedWidth(40)
+        self.next_b.setFixedWidth(40)
+        self.prev_b.clicked.connect(lambda: self.go_sheet(-1))
+        self.next_b.clicked.connect(lambda: self.go_sheet(1))
+        self.nav_lbl = QLabel("")
+        self.nav_lbl.setAlignment(Qt.AlignCenter)
+        nav.addWidget(self.prev_b)
+        nav.addWidget(self.nav_lbl, 1)
+        nav.addWidget(self.next_b)
+        right.addLayout(nav)
+
+        for w in (self.printer_box, self.duplex, self.paper, self.orient, self.scaling, self.subset):
+            w.currentIndexChanged.connect(self.refresh)
+        for w in (self.r_all, self.r_cur, self.r_rng, self.gray, self.reverse):
+            w.toggled.connect(self.refresh)
+        self.rng.textChanged.connect(lambda _: (self.r_rng.setChecked(True), self.refresh()))
+        self.refresh()
+
+    # --- ustawienia
+    def pages(self):
+        n = len(self.doc)
+        if self.r_cur.isChecked():
+            pages = [self.current]
+        elif self.r_rng.isChecked():
+            pages = parse_page_range(self.rng.text(), n)
+        else:
+            pages = list(range(n))
+        sub = self.subset.currentIndex()
+        if sub == 1:
+            pages = [p for p in pages if p % 2 == 0]
+        elif sub == 2:
+            pages = [p for p in pages if p % 2 == 1]
+        if self.reverse.isChecked():
+            pages = pages[::-1]
+        if not pages:
+            raise ValueError("brak stron")
+        return pages
+
+    def apply_settings(self, pages):
+        pr = self.printer
+        target = self.printer_box.currentData()
+        if target == self.PDF_TARGET:
+            pr.setOutputFormat(QPrinter.PdfFormat)
+        else:
+            pr.setOutputFormat(QPrinter.NativeFormat)
+            pr.setPrinterName(target)
+        pid = dict(self.PAPERS)[self.paper.currentData()]
+        pr.setPageSize(QPageSize(pid))
+        o = self.orient.currentData()
+        if o == "auto":
+            r = self.doc[pages[0]].rect
+            o = "landscape" if r.width > r.height else "portrait"
+        pr.setPageOrientation(QPageLayout.Landscape if o == "landscape" else QPageLayout.Portrait)
+        d = self.duplex.currentData()
+        pr.setDuplex({"long": QPrinter.DuplexLongSide, "short": QPrinter.DuplexShortSide}.get(
+            d, QPrinter.DuplexNone))
+        pr.setColorMode(QPrinter.GrayScale if self.gray.isChecked() else QPrinter.Color)
+        pr.setDocName(os.path.basename(self.win.path or "dokument.pdf"))
+        info = ""
+        if d in ("long", "short") and target != self.PDF_TARGET:
+            try:
+                modes = QPrinterInfo.printerInfo(target).supportedDuplexModes()
+                if modes and all(m in (QPrinter.DuplexNone,) for m in modes):
+                    info = ("Ta drukarka prawdopodobnie nie obsługuje druku dwustronnego – "
+                            "wybierz „Dwustronnie ręcznie”.")
+            except Exception:
+                pass
+        if d == "manual":
+            info = ("Najpierw wydrukują się strony nieparzyste. Potem program poprosi o "
+                    "odwrócenie kartek i włożenie ich ponownie do podajnika.")
+        self.duplex_info.setText(info)
+        self.duplex_info.setVisible(bool(info))
+
+    def refresh(self, *_):
+        try:
+            pages = self.pages()
+            self.err.setText("")
+            self.ok_btn.setEnabled(True)
+        except ValueError:
+            self.err.setText("Nieprawidłowy zakres stron (np. 1-3, 5, 8-10).")
+            self.ok_btn.setEnabled(False)
+            return
+        self.apply_settings(pages)
+        self.sheets = pages
+        self.sheet = min(self.sheet, len(pages) - 1)
+        self.show_sheet()
+
+    def go_sheet(self, d):
+        self.sheet = max(0, min(self.sheet + d, len(self.sheets) - 1))
+        self.show_sheet()
+
+    def show_sheet(self):
+        i = self.sheets[self.sheet]
+        if self.orient.currentData() == "auto":
+            self.printer.setPageOrientation(page_orientation(self.doc[i]))
+        lay = self.printer.pageLayout()
+        full = lay.fullRect(QPageLayout.Point)
+        paint = lay.paintRect(QPageLayout.Point)
+        gray = self.gray.isChecked()
+        key = (i, gray)
+        img = self.thumb_cache.get(key)
+        if img is None:
+            pg = self.doc[i]
+            z = 700 / max(pg.rect.width, pg.rect.height)
+            pix = pg.get_pixmap(matrix=pymupdf.Matrix(z, z), annots=True,
+                                colorspace=pymupdf.csGRAY if gray else pymupdf.csRGB)
+            img = pix_to_qimage(pix)
+            self.thumb_cache[key] = img
+        r = self.doc[i].rect
+        rot, target = print_layout(r.width, r.height, paint.width(), paint.height(),
+                                   self.orient.currentData() == "auto", self.scaling.currentData())
+        self.preview.set_sheet(full.size(), paint, img, rot, target)
+        side = " · " + ("poziomo" if lay.orientation() == QPageLayout.Landscape else "pionowo")
+        if self.duplex.currentData() != "none":
+            side = f" · {'przód' if self.sheet % 2 == 0 else 'tył'} kartki {self.sheet // 2 + 1}"
+        self.nav_lbl.setText(f"Strona {self.sheet + 1} z {len(self.sheets)} "
+                             f"(strona dokumentu {i + 1}){side}")
+        self.prev_b.setEnabled(self.sheet > 0)
+        self.next_b.setEnabled(self.sheet < len(self.sheets) - 1)
+
+    def system_dialog(self):
+        if self.printer_box.currentData() == self.PDF_TARGET:
+            return
+        dlg = QPrintDialog(self.printer, self)
+        dlg.setWindowTitle("Właściwości drukarki")
+        dlg.setOption(QAbstractPrintDialog.PrintPageRange, False)
+        if dlg.exec() == QDialog.Accepted:
+            k = self.printer_box.findData(self.printer.printerName())
+            if k >= 0:
+                self.printer_box.blockSignals(True)
+                self.printer_box.setCurrentIndex(k)
+                self.printer_box.blockSignals(False)
+            self.show_sheet()
+
+    def accept_print(self):
+        try:
+            pages = self.pages()
+        except ValueError:
+            return
+        if self.printer_box.currentData() == self.PDF_TARGET:
+            base = os.path.splitext(self.win.path or "dokument.pdf")[0]
+            path, _ = QFileDialog.getSaveFileName(self, "Zapisz wydruk jako PDF",
+                                                  base + "_wydruk.pdf", "Dokument PDF (*.pdf)")
+            if not path:
+                return
+            self.printer.setOutputFileName(path)
+        else:
+            self.st.setValue("print_printer", self.printer_box.currentData())
+        self.st.setValue("print_duplex", self.duplex.currentData())
+        self.st.setValue("print_paper", self.paper.currentData())
+        self.st.setValue("print_scaling", self.scaling.currentData())
+        self.st.setValue("print_gray", "true" if self.gray.isChecked() else "false")
+        self.result_pages = pages
+        self.accept()
+
 
 class PageSlot:
     __slots__ = ("rect", "bg", "item", "zoom")
@@ -1666,55 +2031,88 @@ class MainWindow(QMainWindow):
     def print_doc(self):
         if not self.doc:
             return
-        printer = QPrinter(QPrinter.HighResolution)
-        printer.setDocName(os.path.basename(self.path or "dokument.pdf"))
-        printer.setFromTo(1, len(self.doc))
-        dlg = QPrintDialog(printer, self)
-        dlg.setWindowTitle("Drukuj")
-        dlg.setMinMax(1, len(self.doc))
-        dlg.setOption(QAbstractPrintDialog.PrintCurrentPage, True)
-        dlg.setOption(QAbstractPrintDialog.PrintPageRange, True)
+        dlg = PrintDialog(self, self.doc, max(0, self.view.current_page()))
         if dlg.exec() != QDialog.Accepted:
             return
-        rng = printer.printRange()
-        if rng == QPrinter.PrintRange.CurrentPage:
-            pages = [self.view.current_page()]
-        elif rng == QPrinter.PrintRange.PageRange:
-            a, b = printer.fromPage(), printer.toPage()
-            pages = list(range(max(1, a) - 1, min(b, len(self.doc))))
-        else:
-            pages = list(range(len(self.doc)))
-        self.print_pages(printer, pages)
+        opts = {"rotate_auto": dlg.orient.currentData() == "auto",
+                "scaling": dlg.scaling.currentData(), "gray": dlg.gray.isChecked()}
+        pages = dlg.result_pages
+        printer = dlg.printer
+        copies, collate = dlg.copies.value(), dlg.collate.isChecked()
+        if dlg.duplex.currentData() == "manual":
+            odd, even = pages[0::2], pages[1::2]
+            seq = []
+            for _ in range(copies):
+                seq += odd
+            if not self.print_pages(printer, seq, **opts):
+                return
+            if even:
+                QMessageBox.information(
+                    self, "Druk dwustronny – krok 2",
+                    "Wydrukowano pierwsze strony kartek.\n\nWyjmij wydruk, odwróć kartki i włóż "
+                    "je z powrotem do podajnika (zwykle zadrukowaną stroną do góry, górną "
+                    "krawędzią do drukarki – zależnie od modelu).\n\nKliknij OK, aby wydrukować "
+                    "drugie strony.")
+                seq = []
+                for _ in range(copies):
+                    seq += even
+                self.print_pages(printer, seq, **opts)
+            return
+        if copies > 1:
+            if printer.supportsMultipleCopies():
+                printer.setCopyCount(copies)
+                printer.setCollateCopies(collate)
+            else:
+                pages = (pages * copies) if collate else [p for p in pages for _ in range(copies)]
+        self.print_pages(printer, pages, **opts)
 
-    def print_pages(self, printer, pages):
+    def print_pages(self, printer, pages, rotate_auto=True, scaling="fit", gray=False):
         dpi = min(max(printer.resolution(), 150), 300)
         prog = QProgressDialog("Drukowanie…", "Anuluj", 0, len(pages), self)
+        prog.setWindowTitle("Drukowanie")
         prog.setWindowModality(Qt.WindowModal)
         prog.setMinimumDuration(300)
+        if rotate_auto and pages:
+            printer.setPageOrientation(page_orientation(self.doc[pages[0]]))
         painter = QPainter()
         if not painter.begin(printer):
             QMessageBox.critical(self, APP_NAME, "Nie można rozpocząć drukowania.")
-            return
+            return False
+        ok = True
         try:
             for k, i in enumerate(pages):
                 if prog.wasCanceled():
+                    ok = False
                     break
                 prog.setValue(k)
+                prog.setLabelText(f"Drukowanie strony {k + 1} z {len(pages)}…")
                 QApplication.processEvents()
+                page = self.doc[i]
                 if k:
+                    if rotate_auto:
+                        # orientacja arkusza zgodna ze stroną (pionowa / pozioma)
+                        printer.setPageOrientation(page_orientation(page))
                     printer.newPage()
-                img = pix_to_qimage(self.doc[i].get_pixmap(dpi=dpi, annots=True))
-                area = printer.pageLayout().paintRectPixels(printer.resolution())
-                aw, ah = area.width(), area.height()
-                if (img.width() > img.height()) != (aw > ah):
+                pix = page.get_pixmap(dpi=dpi, annots=True,
+                                      colorspace=pymupdf.csGRAY if gray else pymupdf.csRGB)
+                img = pix_to_qimage(pix)
+                res = printer.resolution()
+                area = printer.pageLayout().paintRectPixels(res)
+                f = res / 72.0
+                rot, t = print_layout(page.rect.width, page.rect.height, area.width() / f,
+                                      area.height() / f, rotate_auto, scaling)
+                if rot:
                     img = img.transformed(QTransform().rotate(90))
-                s = min(aw / img.width(), ah / img.height())
-                w, h = img.width() * s, img.height() * s
-                painter.drawImage(QRectF((aw - w) / 2, (ah - h) / 2, w, h), img)
+                painter.save()
+                painter.setClipRect(QRectF(0, 0, area.width(), area.height()))
+                painter.drawImage(QRectF(t.x() * f, t.y() * f, t.width() * f, t.height() * f), img)
+                painter.restore()
         finally:
             painter.end()
             prog.setValue(len(pages))
-        self.statusBar().showMessage("Wysłano do drukarki.", 5000)
+        if ok:
+            self.statusBar().showMessage("Wysłano do drukarki.", 5000)
+        return ok
 
     # ------------------------------------------------------------------ zmiany / cofanie
     def change(self, fn, pages=None, structural=False):
