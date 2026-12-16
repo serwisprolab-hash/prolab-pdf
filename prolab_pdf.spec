@@ -1,7 +1,7 @@
 # PyInstaller spec - PROLAB PDF
 block_cipher = None
 a = Analysis(['prolab_pdf.py'], pathex=[], binaries=[],
-             datas=[('tessdata', 'tessdata'), ('prolab_pdf.ico', '.'), ('prolab_pdf.png', '.'), ('prolab_logo.png', '.'), ('prolab_pdf_doc.ico', '.')],
+             datas=[('tessdata', 'tessdata'), ('fonts', 'fonts'), ('prolab_pdf.ico', '.'), ('prolab_pdf.png', '.'), ('prolab_logo.png', '.'), ('prolab_pdf_doc.ico', '.')],
              hiddenimports=[], excludes=['tkinter', 'numpy', 'pandas', 'lxml', 'PIL', 'matplotlib', 'scipy', 'IPython', 'fontTools', 'PySide6.QtWebEngineCore', 'PySide6.QtQml',
                                          'PySide6.QtQuick', 'PySide6.Qt3DCore', 'PySide6.QtMultimedia'],
              cipher=block_cipher)

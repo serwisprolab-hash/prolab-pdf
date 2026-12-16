@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
                                QAbstractItemView)
 
 APP_NAME = "PROLAB PDF"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 ORG_NAME = "PROLAB"
 PROG_ID = "PROLAB.PDF"
 ACCENT = "#d52027"
@@ -101,6 +101,12 @@ FONT_FAMILIES = {
     "Georgia": (["georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"],
                 ["DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf",
                  "DejaVuSerif-BoldItalic.ttf"]),
+    "DejaVu Sans": (["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf",
+                     "DejaVuSans-BoldOblique.ttf"], []),
+    "DejaVu Serif": (["DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf",
+                      "DejaVuSerif-BoldItalic.ttf"], []),
+    "DejaVu Sans Mono": (["DejaVuSansMono.ttf", "DejaVuSansMono-Bold.ttf",
+                          "DejaVuSansMono-Oblique.ttf", "DejaVuSansMono-BoldOblique.ttf"], []),
     "Courier New": (["cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"],
                     ["LiberationMono-Regular.ttf", "LiberationMono-Bold.ttf",
                      "LiberationMono-Italic.ttf", "LiberationMono-BoldItalic.ttf"]),
@@ -152,23 +158,78 @@ def available_families():
     return out or ["Arial"]
 
 
-def guess_family(pdf_font, flags=0):
-    n = (pdf_font or "").split("+")[-1].lower().replace(" ", "")
-    table = [("calibri", "Calibri"), ("carlito", "Calibri"), ("cambria", "Cambria"),
-             ("caladea", "Cambria"), ("times", "Times New Roman"),
-             ("liberationserif", "Times New Roman"), ("georgia", "Georgia"),
-             ("verdana", "Verdana"), ("tahoma", "Tahoma"), ("segoe", "Segoe UI"),
-             ("courier", "Courier New"), ("liberationmono", "Courier New"),
-             ("consolas", "Consolas"), ("mono", "Courier New"), ("arial", "Arial"),
-             ("helvetica", "Arial"), ("liberationsans", "Arial"), ("serif", "Times New Roman")]
-    for key, fam in table:
-        if key in n:
+FONT_NAME_HINTS = [
+    ("dejavusansmono", "DejaVu Sans Mono"), ("dejavuserif", "DejaVu Serif"),
+    ("dejavusans", "DejaVu Sans"), ("dejavu", "DejaVu Sans"), ("verasans", "DejaVu Sans"),
+    ("calibri", "Calibri"), ("carlito", "Calibri"), ("cambria", "Cambria"),
+    ("caladea", "Cambria"), ("timesnewroman", "Times New Roman"), ("times", "Times New Roman"),
+    ("liberationserif", "Times New Roman"), ("tinos", "Times New Roman"),
+    ("georgia", "Georgia"), ("verdana", "Verdana"), ("tahoma", "Tahoma"),
+    ("segoe", "Segoe UI"), ("couriernew", "Courier New"), ("courier", "Courier New"),
+    ("liberationmono", "Courier New"), ("cousine", "Courier New"), ("consolas", "Consolas"),
+    ("arial", "Arial"), ("helvetica", "Arial"), ("liberationsans", "Arial"),
+    ("arimo", "Arial"), ("notoserif", "Times New Roman"), ("ptserif", "Times New Roman"),
+    ("garamond", "Times New Roman"), ("notosans", "Arial"), ("opensans", "Arial"),
+    ("roboto", "Arial"), ("sourcesans", "Arial"), ("ptsans", "Arial"), ("lato", "Arial")]
+
+
+def family_from_name(pdf_font):
+    """Rodzina na podstawie nazwy czcionki z PDF albo None."""
+    n = (pdf_font or "").split("+")[-1].lower().replace(" ", "").replace("-", "").replace("_", "")
+    for key, fam in FONT_NAME_HINTS:
+        if key in n and fam in available_families():
             return fam
-    if flags & 8:
+    return None
+
+
+def guess_family(pdf_font, flags=0):
+    fam = family_from_name(pdf_font)
+    if fam:
+        return fam
+    n = (pdf_font or "").lower()
+    if flags & 8 or "mono" in n:
         return "Courier New"
-    if flags & 4:
+    if "sans" not in n and (flags & 4 or "serif" in n):
         return "Times New Roman"
     return "Arial"
+
+
+_FONT_CACHE = {}
+
+
+def width_error(family, bold, italic, size, chars):
+    """Średni błąd szerokości liter oryginału względem danej czcionki (0 = idealnie)."""
+    path = font_file(family, bold, italic)
+    if not path:
+        return 9e9
+    f = _FONT_CACHE.get(path)
+    if f is None:
+        try:
+            f = pymupdf.Font(fontfile=path)
+        except Exception:
+            f = False
+        _FONT_CACHE[path] = f
+    if not f:
+        return 9e9
+    err = tot = 0.0
+    for c, r in chars:
+        if c.isspace() or r.width <= 0 or not f.has_glyph(ord(c)):
+            continue
+        err += abs(f.text_length(c, fontsize=size) - r.width)
+        tot += r.width
+    return err / tot if tot else 9e9
+
+
+def best_family(pdf_font, flags, bold, italic, size, chars):
+    """Najlepsza rodzina: z nazwy, jeśli pasuje kształtem; inaczej najlepiej pasująca."""
+    errs = {fam: width_error(fam, bold, italic, size, chars) for fam in available_families()}
+    best = min(errs, key=errs.get)
+    named = family_from_name(pdf_font)
+    if named and errs.get(named, 9e9) <= errs[best] * 1.3 + 0.02:
+        return named
+    if errs[best] >= 9e9:
+        return guess_family(pdf_font, flags)
+    return best
 
 
 def style_of(pdf_font, flags=0):
@@ -1933,8 +1994,8 @@ class MainWindow(QMainWindow):
         ref = max(lines, key=lambda l: len(l["chars"]))
         size = round(ref["size"], 1)
         color = QColor.fromRgbF(*int_to_rgb(ref["color"])).name()
-        family = guess_family(ref["font"], ref["flags"])
         bold, italic = style_of(ref["font"], ref["flags"])
+        family = best_family(ref["font"], ref["flags"], bold, italic, ref["size"], ref["chars"])
         if invisible:
             # skan: warstwa OCR – rozmiar szacujemy z wysokości linii, czcionka neutralna
             color = "#000000"
