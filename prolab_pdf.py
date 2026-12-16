@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
                                QAbstractItemView)
 
 APP_NAME = "PROLAB PDF"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 ORG_NAME = "PROLAB"
 PROG_ID = "PROLAB.PDF"
 ACCENT = "#d52027"
@@ -72,6 +72,110 @@ def font_kwargs():
     if FONT_FILE:
         return {"fontname": "ProlabSans", "fontfile": FONT_FILE}
     return {"fontname": "helv"}
+
+
+# --- czcionki systemowe (do edycji tekstu)
+# rodzina: (pliki Windows [zwykła, pogrubiona, kursywa, pogr.+kursywa], zamienniki Linux)
+FONT_FAMILIES = {
+    "Arial": (["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"],
+              ["LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf",
+               "LiberationSans-Italic.ttf", "LiberationSans-BoldItalic.ttf"]),
+    "Times New Roman": (["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"],
+                        ["LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf",
+                         "LiberationSerif-Italic.ttf", "LiberationSerif-BoldItalic.ttf"]),
+    "Calibri": (["calibri.ttf", "calibrib.ttf", "calibrii.ttf", "calibriz.ttf"],
+                ["Carlito-Regular.ttf", "Carlito-Bold.ttf", "Carlito-Italic.ttf",
+                 "Carlito-BoldItalic.ttf"]),
+    "Cambria": (["cambria.ttc", "cambriab.ttf", "cambriai.ttf", "cambriaz.ttf"],
+                ["Caladea-Regular.ttf", "Caladea-Bold.ttf", "Caladea-Italic.ttf",
+                 "Caladea-BoldItalic.ttf"]),
+    "Verdana": (["verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf"],
+                ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf",
+                 "DejaVuSans-BoldOblique.ttf"]),
+    "Tahoma": (["tahoma.ttf", "tahomabd.ttf", "tahoma.ttf", "tahomabd.ttf"],
+               ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf",
+                "DejaVuSans-BoldOblique.ttf"]),
+    "Segoe UI": (["segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"],
+                 ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf",
+                  "DejaVuSans-BoldOblique.ttf"]),
+    "Georgia": (["georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"],
+                ["DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf",
+                 "DejaVuSerif-BoldItalic.ttf"]),
+    "Courier New": (["cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"],
+                    ["LiberationMono-Regular.ttf", "LiberationMono-Bold.ttf",
+                     "LiberationMono-Italic.ttf", "LiberationMono-BoldItalic.ttf"]),
+    "Consolas": (["consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf"],
+                 ["DejaVuSansMono.ttf", "DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Oblique.ttf",
+                  "DejaVuSansMono-BoldOblique.ttf"]),
+}
+_FONT_INDEX = None
+
+
+def _font_index():
+    """Mapa: nazwa pliku (małe litery) -> pełna ścieżka, dla czcionek systemowych."""
+    global _FONT_INDEX
+    if _FONT_INDEX is None:
+        _FONT_INDEX = {}
+        dirs = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
+                os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"),
+                resource_path("fonts"), "/usr/share/fonts", "/usr/local/share/fonts",
+                os.path.expanduser("~/.local/share/fonts"), "/Library/Fonts",
+                "/System/Library/Fonts/Supplemental"]
+        for d in dirs:
+            if not d or not os.path.isdir(d):
+                continue
+            for root, _, files in os.walk(d):
+                for f in files:
+                    if f.lower().endswith((".ttf", ".ttc", ".otf")):
+                        _FONT_INDEX.setdefault(f.lower(), os.path.join(root, f))
+    return _FONT_INDEX
+
+
+def font_file(family, bold=False, italic=False):
+    idx = _font_index()
+    win, alt = FONT_FAMILIES.get(family, FONT_FAMILIES["Arial"])
+    k = (1 if bold else 0) + (2 if italic else 0)
+    for names in (win, alt):
+        for kk in (k, 1 if bold else 0, 0):
+            pth = idx.get(names[kk].lower())
+            if pth:
+                return pth
+    return FONT_FILE
+
+
+def available_families():
+    idx = _font_index()
+    out = []
+    for fam, (win, alt) in FONT_FAMILIES.items():
+        if idx.get(win[0].lower()) or idx.get(alt[0].lower()):
+            out.append(fam)
+    return out or ["Arial"]
+
+
+def guess_family(pdf_font, flags=0):
+    n = (pdf_font or "").split("+")[-1].lower().replace(" ", "")
+    table = [("calibri", "Calibri"), ("carlito", "Calibri"), ("cambria", "Cambria"),
+             ("caladea", "Cambria"), ("times", "Times New Roman"),
+             ("liberationserif", "Times New Roman"), ("georgia", "Georgia"),
+             ("verdana", "Verdana"), ("tahoma", "Tahoma"), ("segoe", "Segoe UI"),
+             ("courier", "Courier New"), ("liberationmono", "Courier New"),
+             ("consolas", "Consolas"), ("mono", "Courier New"), ("arial", "Arial"),
+             ("helvetica", "Arial"), ("liberationsans", "Arial"), ("serif", "Times New Roman")]
+    for key, fam in table:
+        if key in n:
+            return fam
+    if flags & 8:
+        return "Courier New"
+    if flags & 4:
+        return "Times New Roman"
+    return "Arial"
+
+
+def style_of(pdf_font, flags=0):
+    n = (pdf_font or "").lower()
+    bold = bool(flags & 16) or any(k in n for k in ("bold", "black", "heavy", "semibold", ",bd"))
+    italic = bool(flags & 2) or "italic" in n or "oblique" in n
+    return bold, italic
 
 
 def find_tessdata():
@@ -255,26 +359,49 @@ class ColorButton(QPushButton):
 
 
 class TextDialog(QDialog):
-    def __init__(self, parent, title, text="", size=12.0, color="#000000", show_fill=False):
+    """Okienko tekstu: treść + czcionka, rozmiar, styl, kolor."""
+
+    def __init__(self, parent, title, text="", size=12.0, color="#000000", family="Arial",
+                 bold=False, italic=False, original=None, show_fill=False, fill_default=False):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(460, 300)
+        self.resize(520, 340)
         lay = QVBoxLayout(self)
+        if original:
+            info = QLabel(f"Wykryto oryginalny styl: <b>{original}</b>. Tekst zostanie wstawiony "
+                          "w tym samym miejscu i tym samym stylem – możesz go zmienić poniżej.")
+            info.setWordWrap(True)
+            lay.addWidget(info)
         self.edit = QPlainTextEdit(text)
         lay.addWidget(self.edit)
         form = QFormLayout()
+        self.font = QComboBox()
+        if original:
+            self.font.addItem(f"Oryginalna czcionka z dokumentu", "__orig__")
+        for fam in available_families():
+            self.font.addItem(fam, fam)
+        if not original:
+            k = self.font.findData(family)
+            self.font.setCurrentIndex(max(0, k))
+        row = QHBoxLayout()
+        row.addWidget(self.font, 1)
+        self.bold = QCheckBox("Pogrubienie")
+        self.bold.setChecked(bold)
+        self.italic = QCheckBox("Kursywa")
+        self.italic.setChecked(italic)
+        row.addWidget(self.bold)
+        row.addWidget(self.italic)
+        form.addRow("Czcionka:", row)
         self.size = QDoubleSpinBox()
-        self.size.setRange(4, 200)
+        self.size.setRange(3, 200)
         self.size.setDecimals(1)
         self.size.setValue(size)
-        form.addRow("Rozmiar czcionki:", self.size)
+        self.size.setSuffix(" pt")
+        form.addRow("Rozmiar:", self.size)
         self.color = ColorButton(color)
         form.addRow("Kolor:", self.color)
-        self.align = QComboBox()
-        self.align.addItems(["Do lewej", "Do środka", "Do prawej"])
-        form.addRow("Wyrównanie:", self.align)
-        self.fill = QCheckBox("Zamaluj stary tekst na biało (zalecane, konieczne dla skanów)")
-        self.fill.setChecked(True)
+        self.fill = QCheckBox("Zamaluj tło starego tekstu na biało (dla skanów)")
+        self.fill.setChecked(fill_default)
         self.fill.setVisible(show_fill)
         form.addRow("", self.fill)
         lay.addLayout(form)
@@ -284,7 +411,14 @@ class TextDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+        self.font.currentIndexChanged.connect(self._font_changed)
+        self._font_changed()
         self.edit.setFocus()
+
+    def _font_changed(self):
+        orig = self.font.currentData() == "__orig__"
+        self.bold.setEnabled(not orig)
+        self.italic.setEnabled(not orig)
 
 
 class OcrDialog(QDialog):
@@ -739,9 +873,13 @@ class PdfView(QGraphicsView):
         self.drag_start = sp
         if self.tool == "draw":
             self.ink = [sp]
-            path = QPainterPath(sp)
+            path = QPainterPath()
+            path.moveTo(sp)
             self.temp = QGraphicsPathItem(path)
-            self.temp.setPen(QPen(QColor(220, 0, 0), 1.5))
+            pen = QPen(self.win.pen_color, self.win.pen_width)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            self.temp.setPen(pen)
         else:
             self.temp = QGraphicsRectItem(QRectF(sp, sp))
             pen = QPen(QColor(0, 110, 230), 0, Qt.DashLine)
@@ -787,8 +925,20 @@ class PdfView(QGraphicsView):
             return
         if self.temp is None or self.drag_start is None:
             return super().mouseMoveEvent(e)
-        sp = self._clamp(self.mapToScene(e.position().toPoint()))
+        if not (e.buttons() & Qt.LeftButton):
+            return
+        vpos = e.position()
+        if not self.viewport().rect().adjusted(-200, -200, 200, 200).contains(vpos.toPoint()):
+            return      # błędne zdarzenie spoza okna
+        sp = self._clamp(self.mapToScene(vpos.toPoint()))
         if self.tool == "draw":
+            if self.ink:
+                last = self.ink[-1]
+                jump = ((sp.x() - last.x()) ** 2 + (sp.y() - last.y()) ** 2) ** 0.5
+                if jump * self.zoom > 250:
+                    return  # nienaturalny skok wskaźnika – pomijamy punkt
+                if jump * self.zoom < 1:
+                    return
             self.ink.append(sp)
             path = self.temp.path()
             path.lineTo(sp)
@@ -884,6 +1034,8 @@ class MainWindow(QMainWindow):
         self.hits_query = None
         self.thumb_queue = []
 
+        self.pen_color = QColor(self.settings.value("pen_color", "#d52027"))
+        self.pen_width = float(self.settings.value("pen_width", 2.0))
         self.setWindowIcon(app_icon())
         self.resize(1250, 850)
         self.setAcceptDrops(True)
@@ -1178,6 +1330,23 @@ class MainWindow(QMainWindow):
         for a in self.tool_actions.values():
             tb2.addAction(a)
         tb2.addSeparator()
+        tb2.addSeparator()
+        self.pen_btn = QToolButton()
+        self.pen_btn.setToolTip("Kolor rysowania i ramek")
+        self.pen_btn.setText("Kolor")
+        self.pen_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.pen_btn.clicked.connect(self.pick_pen_color)
+        tb2.addWidget(self.pen_btn)
+        self.pen_size = QComboBox()
+        self.pen_size.setToolTip("Grubość linii")
+        for wv in (0.5, 1, 1.5, 2, 3, 5, 8, 12):
+            self.pen_size.addItem(f"{wv:g} pt", wv)
+        k = self.pen_size.findData(self.pen_width)
+        self.pen_size.setCurrentIndex(k if k >= 0 else 3)
+        self.pen_size.currentIndexChanged.connect(self._pen_size_changed)
+        tb2.addWidget(self.pen_size)
+        self._update_pen_icon()
+        tb2.addSeparator()
         tb2.addAction(self.a_del_page)
         self.search_widgets = [self.search_edit, prev_b, next_b, self.zoom_box, self.page_spin]
 
@@ -1225,6 +1394,28 @@ class MainWindow(QMainWindow):
             self.view.set_zoom(float(txt) / 100)
         except ValueError:
             self.on_zoom_changed(self.view.zoom)
+
+    def _update_pen_icon(self):
+        pm = QPixmap(20, 20)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(self.pen_color)
+        p.setPen(QPen(QColor("#555"), 1))
+        p.drawEllipse(2, 2, 16, 16)
+        p.end()
+        self.pen_btn.setIcon(QIcon(pm))
+
+    def pick_pen_color(self):
+        c = QColorDialog.getColor(self.pen_color, self, "Kolor rysowania")
+        if c.isValid():
+            self.pen_color = c
+            self.settings.setValue("pen_color", c.name())
+            self._update_pen_icon()
+
+    def _pen_size_changed(self):
+        self.pen_width = float(self.pen_size.currentData())
+        self.settings.setValue("pen_width", self.pen_width)
 
     def set_tool(self, key):
         self.tool_actions[key].setChecked(True)
@@ -1513,23 +1704,44 @@ class MainWindow(QMainWindow):
         return obj * page.derotation_matrix
 
     def add_text_at(self, i, pt):
-        dlg = TextDialog(self, "Dodaj tekst", size=float(self.settings.value("text_size", 12)),
-                         color=self.settings.value("text_color", "#000000"))
-        dlg.align.setVisible(False)
-        dlg.layout().itemAt(1).layout().labelForField(dlg.align).setVisible(False)
+        st = self.settings
+        dlg = TextDialog(self, "Dodaj tekst", size=float(st.value("text_size", 12)),
+                         color=st.value("text_color", "#000000"),
+                         family=st.value("text_family", "Arial"),
+                         bold=st.value("text_bold", "false") == "true",
+                         italic=st.value("text_italic", "false") == "true")
         if dlg.exec() != QDialog.Accepted or not dlg.edit.toPlainText().strip():
             return
         text = dlg.edit.toPlainText()
         fs = dlg.size.value()
         col = qcolor_to_rgb(dlg.color.color)
-        self.settings.setValue("text_size", fs)
-        self.settings.setValue("text_color", dlg.color.color.name())
+        fam, bold, italic = dlg.font.currentData(), dlg.bold.isChecked(), dlg.italic.isChecked()
+        st.setValue("text_size", fs)
+        st.setValue("text_color", dlg.color.color.name())
+        st.setValue("text_family", fam)
+        st.setValue("text_bold", "true" if bold else "false")
+        st.setValue("text_italic", "true" if italic else "false")
 
         def do():
             page = self.doc[i]
+            fname = self._load_font(page, fam, bold, italic)
             p = self.to_unrot(page, pymupdf.Point(pt.x, pt.y + fs * 0.85))
-            page.insert_text(p, text, fontsize=fs, color=col, rotate=page.rotation, **font_kwargs())
+            page.insert_text(p, text, fontsize=fs, fontname=fname, color=col, rotate=page.rotation)
         self.change(do, [i])
+
+    @staticmethod
+    def _load_font(page, family, bold, italic, buffer=None):
+        """Wstawia czcionkę do strony i zwraca jej nazwę zasobu."""
+        if buffer is not None:
+            name = "PLorig%d" % (abs(hash(buffer)) % 100000000)
+            page.insert_font(fontname=name, fontbuffer=buffer)
+            return name
+        path = font_file(family, bold, italic)
+        if not path:
+            return "helv"
+        name = "PL%d" % (abs(hash(path)) % 100000000)
+        page.insert_font(fontname=name, fontfile=path)
+        return name
 
     def add_note_at(self, i, pt):
         from PySide6.QtWidgets import QInputDialog
@@ -1548,8 +1760,8 @@ class MainWindow(QMainWindow):
         def do():
             page = self.doc[i]
             a = page.add_ink_annot([[tuple(self.to_unrot(page, p)) for p in pts]])
-            a.set_colors(stroke=(0.85, 0, 0))
-            a.set_border(width=1.5)
+            a.set_colors(stroke=qcolor_to_rgb(self.pen_color))
+            a.set_border(width=self.pen_width)
             a.update()
         self.change(do, [i])
 
@@ -1566,8 +1778,8 @@ class MainWindow(QMainWindow):
             def do():
                 page = self.doc[i]
                 a = page.add_rect_annot(self.to_unrot(page, rect))
-                a.set_colors(stroke=(0.85, 0, 0))
-                a.set_border(width=1.5)
+                a.set_colors(stroke=qcolor_to_rgb(self.pen_color))
+                a.set_border(width=self.pen_width)
                 a.update()
             self.change(do, [i])
         elif tool == "image":
@@ -1630,62 +1842,167 @@ class MainWindow(QMainWindow):
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS)
         self.change(do, [i])
 
+    def _analyze_style(self, page, words):
+        """Styl i położenie zaznaczonego tekstu: linie (początek linii bazowej), czcionka itd."""
+        clip = pymupdf.Rect()
+        for w in words:
+            clip |= pymupdf.Rect(w[:4])
+        clip = clip + (-0.5, -0.5, 0.5, 0.5)
+        lines = []
+        for b in page.get_text("rawdict", clip=clip)["blocks"]:
+            for ln in b.get("lines", []):
+                spans = [sp for sp in ln["spans"] if "".join(c["c"] for c in sp["chars"]).strip()]
+                if not spans:
+                    continue
+                main = max(spans, key=lambda sp: len(sp["chars"]))
+                chs = [(c["c"], pymupdf.Rect(c["bbox"]), pymupdf.Point(c["origin"]))
+                       for sp in spans for c in sp["chars"]
+                       if clip.contains((pymupdf.Rect(c["bbox"]).tl + pymupdf.Rect(c["bbox"]).br) / 2)]
+                if not "".join(c[0] for c in chs).strip():
+                    continue
+                lines.append({"origin": chs[0][2], "size": main["size"], "font": main["font"],
+                              "color": main["color"], "flags": main["flags"],
+                              "chars": [(c, r) for c, r, _ in chs]})
+        # scal kawałki tej samej linii (np. po OCR)
+        lines.sort(key=lambda l: (round(l["origin"].y, 0), l["origin"].x))
+        merged = []
+        for l in lines:
+            if merged and abs(l["origin"].y - merged[-1]["origin"].y) < 0.3 * l["size"]:
+                merged[-1]["chars"] += l["chars"]
+            else:
+                merged.append(l)
+        # czy tekst jest niewidoczny (warstwa OCR na skanie)?
+        invisible = False
+        try:
+            tr = [t for t in page.get_texttrace() if pymupdf.Rect(t["bbox"]).intersects(clip)]
+            invisible = bool(tr) and all(t.get("type") == 3 for t in tr)
+        except Exception:
+            pass
+        return merged, clip, invisible
+
+    def _original_font(self, page, line):
+        """Bufor osadzonej czcionki, jeśli da się jej bezpiecznie użyć."""
+        target = line["font"].split("+")[-1]
+        for f in page.get_fonts(full=True):
+            if f[3].split("+")[-1] != target or f[1] in ("n/a", ""):
+                continue
+            try:
+                buf = self.doc.extract_font(f[0])[3]
+                if not buf:
+                    continue
+                fo = pymupdf.Font(fontbuffer=buf)
+            except Exception:
+                continue
+            # sprawdzenie, czy mapowanie znaków czcionki jest poprawne (szerokości znaków)
+            ok = bad = 0
+            for c, r in line["chars"]:
+                if c.isspace() or r.width <= 0:
+                    continue
+                if not fo.has_glyph(ord(c)):
+                    bad += 1
+                    continue
+                adv = fo.text_length(c, fontsize=line["size"])
+                if abs(adv - r.width) <= max(0.15 * r.width, 0.3):
+                    ok += 1
+                else:
+                    bad += 1
+            if ok and bad <= ok * 0.1:
+                return buf, fo
+        return None, None
+
     def edit_text(self, i, rect):
         page = self.doc[i]
         ur = self.to_unrot(page, rect)
         sel_words = words_in_rect(page, ur)
-        old = text_in_rect(page, ur).strip()
-        size, color = 11.0, "#000000"
-        try:
-            sizes = {}
-            clip = pymupdf.Rect()
+        if sel_words:
+            # jak w Adobe: edytujemy całe linie, w których jest zaznaczenie
+            keys = {(w[5], w[6]) for w in sel_words}
+            sel_words = [w for w in page.get_text("words", sort=True) if (w[5], w[6]) in keys]
+            ur = pymupdf.Rect()
             for w in sel_words:
-                clip |= pymupdf.Rect(w[:4])
-            for b in page.get_text("dict", clip=clip if sel_words else ur)["blocks"]:
-                for line in b.get("lines", []):
-                    for sp in line["spans"]:
-                        if sp["text"].strip():
-                            key = (round(sp["size"], 1), sp["color"])
-                            sizes[key] = sizes.get(key, 0) + len(sp["text"])
-            if sizes:
-                (size, c), _ = max(sizes.items(), key=lambda kv: kv[1])
-                color = QColor.fromRgbF(*int_to_rgb(c)).name()
-        except Exception:
-            pass
-        dlg = TextDialog(self, "Edytuj tekst", old, size, color, show_fill=True)
+                ur |= pymupdf.Rect(w[:4])
+        old = text_in_rect(page, ur).strip()
+        if not sel_words:
+            QMessageBox.information(self, APP_NAME, "W zaznaczonym miejscu nie ma tekstu do edycji.\n"
+                                    "Jeśli to skan – najpierw użyj OCR (Narzędzia → Rozpoznaj tekst).\n"
+                                    "Aby dopisać nowy tekst, użyj narzędzia „Dodaj tekst”.")
+            return
+        lines, clip, invisible = self._analyze_style(page, sel_words)
+        if not lines:
+            return
+        ref = max(lines, key=lambda l: len(l["chars"]))
+        size = round(ref["size"], 1)
+        color = QColor.fromRgbF(*int_to_rgb(ref["color"])).name()
+        family = guess_family(ref["font"], ref["flags"])
+        bold, italic = style_of(ref["font"], ref["flags"])
+        if invisible:
+            # skan: warstwa OCR – rozmiar szacujemy z wysokości linii, czcionka neutralna
+            color = "#000000"
+            family, bold, italic = "Arial", False, False
+            hs = []
+            for l in lines:
+                hs.append(max((r.height for _, r in l["chars"] if not r.is_empty), default=0))
+            if max(hs, default=0) > 0:
+                size = round(max(hs) / 0.95 * 2) / 2
+            orig_buf, orig_font = None, None
+        else:
+            orig_buf, orig_font = self._original_font(page, ref)
+        label = None
+        if not invisible:
+            nm = ref["font"].split("+")[-1]
+            label = f"{nm}, {size:g} pt" + (", pogrubiona" if bold else "")
+        dlg = TextDialog(self, "Edytuj tekst", old, size, color, family, bold, italic,
+                         original=label if orig_buf else None, show_fill=True,
+                         fill_default=invisible)
+        if not orig_buf:
+            k = dlg.font.findData(family)
+            dlg.font.setCurrentIndex(max(0, k))
         if dlg.exec() != QDialog.Accepted:
             return
-        text = dlg.edit.toPlainText()
-        fs0 = dlg.size.value()
+        text = dlg.edit.toPlainText().rstrip("\n")
+        fs = dlg.size.value()
         col = qcolor_to_rgb(dlg.color.color)
-        align = dlg.align.currentIndex()
-        fill = (1, 1, 1) if dlg.fill.isChecked() else False
-        if not sel_words and not dlg.fill.isChecked():
-            fill = False
+        choice = dlg.font.currentData()
+        nb, ni = dlg.bold.isChecked(), dlg.italic.isChecked()
+        fill = dlg.fill.isChecked()
+        use_orig = choice == "__orig__" and orig_font is not None
+        if use_orig and any(not orig_font.has_glyph(ord(c)) for c in set(text) if not c.isspace()):
+            use_orig = False      # brakuje liter w osadzonej (okrojonej) czcionce
+            choice = family
+            nb, ni = bold, italic
+            self.statusBar().showMessage(f"Oryginalna czcionka nie zawiera wszystkich liter – "
+                                         f"użyto podobnej: {family}.", 8000)
+
+        # położenie kolejnych linii: oryginalne linie bazowe, dalej ten sam odstęp
+        origins = [l["origin"] for l in lines]
+        if len(origins) >= 2:
+            step = (origins[-1] - origins[0]) / (len(origins) - 1)
+        else:
+            m = page.derotation_matrix
+            step = pymupdf.Point(0, fs * 1.2) * m - pymupdf.Point(0, 0) * m
 
         def do():
             pg = self.doc[i]
-            if sel_words:
-                for w in sel_words:
-                    wr = pymupdf.Rect(w[:4])
-                    dy = wr.height * 0.2
-                    pg.add_redact_annot(pymupdf.Rect(wr.x0, wr.y0 + dy, wr.x1, wr.y1 - dy),
-                                        fill=fill)
-                pg.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
-            elif fill:
-                pg.draw_rect(ur, color=None, fill=(1, 1, 1), overlay=True)
+            for l in lines:
+                lr = pymupdf.Rect()
+                for _, r in l["chars"]:
+                    if not r.is_empty:
+                        lr |= r
+                if lr.is_empty:
+                    continue
+                dy = lr.height * 0.2
+                pg.add_redact_annot(pymupdf.Rect(lr.x0, lr.y0 + dy, lr.x1, lr.y1 - dy))
+            pg.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+            if fill:
+                pg.draw_rect(clip + (-1, -1, 1, 1), color=None, fill=(1, 1, 1), overlay=True)
             if not text.strip():
                 return
-            box = pymupdf.Rect(rect.x0, rect.y0 - 1, rect.x1 + 2, rect.y1 + fs0 * 0.6)
-            box = self.to_unrot(pg, box) & pg.mediabox
-            fs = fs0
-            while fs >= 3:
-                rc = pg.insert_textbox(box, text, fontsize=fs, color=col, align=align,
-                                       rotate=pg.rotation, **font_kwargs())
-                if rc >= 0:
-                    return
-                fs -= 0.5
-            raise RuntimeError("Tekst nie mieści się w zaznaczonym obszarze.")
+            fname = self._load_font(pg, choice, nb, ni, orig_buf if use_orig else None)
+            for k, line in enumerate(text.split("\n")):
+                o = origins[k] if k < len(origins) else origins[0] + step * k
+                if line.strip():
+                    pg.insert_text(o, line, fontsize=fs, fontname=fname, color=col,
+                                   rotate=pg.rotation)
         self.change(do, [i])
 
     def insert_image(self, i, rect):

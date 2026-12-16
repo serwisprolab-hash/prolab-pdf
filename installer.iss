@@ -1,6 +1,8 @@
 ﻿; Instalator PROLAB PDF (Inno Setup 6) - kojarzy pliki .pdf z programem
 #define AppName "PROLAB PDF"
-#define AppVersion "1.0.0"
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#endif
 #define AppExe "ProlabPDF.exe"
 
 [Setup]
